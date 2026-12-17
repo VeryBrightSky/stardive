@@ -1,0 +1,58 @@
+# Builds Stardive and its on-phone runner on a GitHub-hosted Mac, unsigned.
+# The three IPAs come out as one artifact; SideStore signs them on install.
+name: Build unsigned IPAs
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-unsigned-ipa.yml
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+
+      # Runner (touch engine) + iCTRL app (mounts the developer image on the phone).
+      # UNSIGNED=1 is the project's own publish path: ad-hoc signed, no team, no profile.
+      - name: Build runner and iCTRL app
+        working-directory: vendor/iCTRL
+        run: |
+          make ipa UNSIGNED=1
+          ls -lh release/
+
+      # Debug on purpose: only Debug builds have the local endpoint that takes the API keys.
+      - name: Build Stardive app
+        run: |
+          xcodegen generate
+          xcodebuild build \
+            -project Stardive.xcodeproj -scheme Stardive -configuration Debug \
+            -destination "generic/platform=iOS" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= ARCHS=arm64
+          APP=build/Build/Products/Debug-iphoneos/Stardive.app
+          test -d "$APP/PlugIns" && ls "$APP/PlugIns"
+          find "$APP" -name "*.dSYM" -exec rm -rf {} + || true
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry Stardive.ipa Payload
+          ls -lh Stardive.ipa
+
+      - name: Collect
+        run: |
+          mkdir out
+          cp vendor/iCTRL/release/*.ipa out/
+          cp Stardive.ipa out/
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stardive-unsigned-ipas
+          path: out/*.ipa
+          if-no-files-found: error
